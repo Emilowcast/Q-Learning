@@ -1,0 +1,175 @@
+# Q-Learning GridWorld - listo para Colab
+# No requiere gym ni instalaciones externas.
+
+import numpy as np
+import random
+import matplotlib.pyplot as plt
+from IPython.display import clear_output
+import time
+
+# ---------- Entorno GridWorld ----------
+# 0 = libre, -1 = hoyo (termina con recompensa negativa), 1 = meta (termina con recompensa positiva), S = start
+# Configuración 5x5 (puedes modificar)
+grid = np.zeros((5,5), dtype=int)
+start = (0,0)
+goal  = (4,4)
+holes = [(1,2), (2,2), (3,1)]  # ejemplos de obstáculos/peligros
+
+grid[goal] = 1
+for h in holes:
+    grid[h] = -1
+
+# Acciones: 0=up,1=right,2=down,3=left
+actions = [0,1,2,3]
+n_actions = len(actions)
+
+def step(state, action):
+    """Ejecuta acción desde state. Retorna (next_state, reward, done)."""
+    i,j = state
+    if action == 0:   # up
+        i = max(i-1, 0)
+    elif action == 1: # right
+        j = min(j+1, grid.shape[1]-1)
+    elif action == 2: # down
+        i = min(i+1, grid.shape[0]-1)
+    elif action == 3: # left
+        j = max(j-1, 0)
+    next_state = (i,j)
+    cell = grid[next_state]
+    done = False
+    if cell == -1:
+        return next_state, -10.0, True   # caer en agujero: penalización y termina
+    elif cell == 1:
+        return next_state, 100.0, True   # alcanzar meta: recompensa alta y termina
+    else:
+        return next_state, -1.0, False   # paso normal con coste pequeño (favorece rutas cortas)
+
+def state_to_idx(s):
+    return s[0]*grid.shape[1] + s[1]
+
+# ---------- Hiperparámetros Q-learning ----------
+alpha = 0.7        # tasa de aprendizaje
+gamma = 0.95       # factor descuento
+epsilon = 1.0      # probabilidad de exploración inicial
+min_epsilon = 0.01
+decay_rate = 0.995 # decaimiento de epsilon por episodio
+
+n_states = grid.size
+Q = np.zeros((n_states, n_actions))  # tabla Q inicializada en ceros
+
+# ---------- Entrenamiento ----------
+episodes = 2000
+max_steps_per_episode = 100
+
+rewards_all_episodes = []
+
+for ep in range(episodes):
+    state = start
+    total_rewards = 0
+    for step_num in range(max_steps_per_episode):
+        s_idx = state_to_idx(state)
+        # epsilon-greedy policy
+        if random.random() < epsilon:
+            action = random.choice(actions)
+        else:
+            # elegir argmax (si hay empate, elegir aleatoriamente entre máximos)
+            max_q = np.max(Q[s_idx])
+            best_actions = [a for a,qv in enumerate(Q[s_idx]) if qv == max_q]
+            action = random.choice(best_actions)
+        next_state, reward, done = step(state, action)
+        ns_idx = state_to_idx(next_state)
+        # Q-update
+        old_value = Q[s_idx, action]
+        next_max = np.max(Q[ns_idx])
+        td_target = reward + gamma * next_max
+        td_error = td_target - old_value
+        Q[s_idx, action] = old_value + alpha * td_error
+
+        state = next_state
+        total_rewards += reward
+        if done:
+            break
+
+    # Decaimiento de epsilon
+    epsilon = max(min_epsilon, epsilon * decay_rate)
+    rewards_all_episodes.append(total_rewards)
+
+    # Mostrar progreso ocasionalmente
+    if (ep+1) % 250 == 0:
+        clear_output(wait=True)
+        print(f"Episodio {ep+1}/{episodes}, epsilon={epsilon:.4f}, recompensa media últimos 100 ep: {np.mean(rewards_all_episodes[-100:]):.2f}")
+
+# ---------- Resultados ----------
+print("\nEntrenamiento completado.")
+print("Recompensa media últimos 100 episodios:", np.mean(rewards_all_episodes[-100:]))
+
+# Mostrar Q-table (formateada por celdas)
+print("\nQ-table (cada fila = estado, columnas = [up,right,down,left]):")
+np.set_printoptions(precision=2, suppress=True)
+for i in range(grid.shape[0]):
+    row_q = []
+    for j in range(grid.shape[1]):
+        idx = state_to_idx((i,j))
+        row_q.append(Q[idx])
+    print(f"Fila {i}: ", np.array(row_q))
+
+# Derivar política (flechas) a partir de Q (mostrar mejor acción por estado)
+action_map = {0:'↑',1:'→',2:'↓',3:'←'}
+policy = np.full(grid.shape, ' ')
+for i in range(grid.shape[0]):
+    for j in range(grid.shape[1]):
+        if grid[(i,j)] == -1:
+            policy[(i,j)] = 'X'  # hoyo
+        elif grid[(i,j)] == 1:
+            policy[(i,j)] = 'G'  # goal
+        else:
+            a = np.argmax(Q[state_to_idx((i,j))])
+            policy[(i,j)] = action_map[a]
+print("\nPolítica derivada (G=goal, X=hoyo):")
+for row in policy:
+    print(' '.join(row))
+
+# ---------- Graficar evolución de recompensas ----------
+plt.figure(figsize=(10,4))
+plt.plot(rewards_all_episodes, alpha=0.6)
+# suavizado simple con media móvil
+window = 50
+if len(rewards_all_episodes) >= window:
+    ma = np.convolve(rewards_all_episodes, np.ones(window)/window, mode='valid')
+    plt.plot(range(window-1, len(rewards_all_episodes)), ma, color='red', linewidth=2)
+plt.title("Recompensa por episodio (línea roja = promedio móvil)")
+plt.xlabel("Episodio")
+plt.ylabel("Recompensa total")
+plt.grid(True)
+plt.show()
+
+# ---------- Mostrar ejecución del agente con la política aprendida ----------
+def render_episode(policy, delay=0.4):
+    state = start
+    path = [state]
+    for _ in range(50):
+        i,j = state
+        if grid[state] == 1 or grid[state] == -1:
+            break
+        action = np.argmax(Q[state_to_idx(state)])
+        next_state, reward, done = step(state, action)
+        path.append(next_state)
+        state = next_state
+        if done:
+            break
+    # Visualizar
+    display_grid = np.array([['.' for _ in range(grid.shape[1])] for __ in range(grid.shape[0])])
+    for (i,j) in holes:
+        display_grid[(i,j)] = 'X'
+    display_grid[goal] = 'G'
+    display_grid[start] = 'S'
+    for idx, (i,j) in enumerate(path):
+        if display_grid[(i,j)] in ['S','G','X']:
+            continue
+        display_grid[(i,j)] = '*'
+    for row in display_grid:
+        print(' '.join(row))
+    print("Trayectoria:", path)
+
+print("\nEjecución del agente con la política final:")
+render_episode(policy)
